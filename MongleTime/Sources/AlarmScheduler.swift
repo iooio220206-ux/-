@@ -166,7 +166,9 @@ final class AlarmScheduler: NSObject, ObservableObject {
 
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
-            for alarm in AlarmManager.shared.alarms {
+            // iOS 26 SDK: AlarmManager.shared.alarms 는 throwing 프로퍼티(get throws)
+            let existingAlarms = (try? AlarmManager.shared.alarms) ?? []
+            for alarm in existingAlarms {
                 try? AlarmManager.shared.cancel(id: alarm.id)
             }
         }
