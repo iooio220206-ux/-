@@ -1,0 +1,111 @@
+name: iOS Unsigned IPA Build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build MongleTime (Release, unsigned)
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show runner toolchain
+        run: |
+          sw_vers
+          echo "--- xcodebuild -version ---"
+          xcodebuild -version
+          echo "--- SDKs ---"
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator|iOS" || true
+          echo "--- iphoneos SDK version ---"
+          xcrun --sdk iphoneos --show-sdk-version || true
+          echo "--- swift ---"
+          swift --version || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Prepare notification sound (chime.caf)
+        run: |
+          set -u
+          SRC="MongleTime/Resources/chime.mp3"
+          OUT="MongleTime/Resources/chime.caf"
+          if [ -f "$SRC" ]; then
+            if afconvert -f caff -d LEI16@44100 -c 1 "$SRC" "$OUT"; then
+              echo "chime.caf 변환 성공"
+            else
+              echo "::warning::afconvert 실패 — 알림은 기본 사운드로 대체됩니다"
+            fi
+          fi
+          ls -la MongleTime/Resources
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned Release for iphoneos
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MongleTime.xcodeproj \
+            -scheme MongleTime \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/MongleTime.app"
+          test -d "$APP"
+          rm -rf Payload MongleTime-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/MongleTime.app
+          zip -qry MongleTime-unsigned.ipa Payload
+
+          echo "--- app bundle ---"
+          ls -la "$APP"
+          echo "--- binary ---"
+          file "$APP/MongleTime"
+          echo "--- Info.plist ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSAlarmKitUsageDescription" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          echo "--- resources ---"
+          ls -la "$APP" | grep -E "chime|mascot|Assets.car" || true
+          echo "--- ipa ---"
+          ls -lh MongleTime-unsigned.ipa
+          du -sh MongleTime-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MongleTime-unsigned.ipa
+          path: MongleTime-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
